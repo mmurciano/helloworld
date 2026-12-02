@@ -1,59 +1,83 @@
 pipeline {
     agent any
 
-     stages {
+    stages {
         stage('Get Code') {
             steps {
-                // Obtener código del repo
-                git 'https://github.com/anieto-unir/helloworld.git'
+                checkout scm
             }
         }
 
-    stage('Build') {
-        steps {
-            echo 'Eyyyy, esto es Python. No hay que compilar nada!!!'
-	    echo WORKSPACE
-	    bat 'dir'
+        stage('Build') {
+            steps {
+                echo 'Eyyyy, esto es Python. No hay que compilar nada!!!'
+                echo WORKSPACE
+                sh 'ls -la'
+            }
         }
-    }
 
-    stage('Tests')
-    {
-        parallel {
+        stage('Preparar Python') {
+            steps {
+                sh '''
+                    python3 -m venv .venv
+                    .venv/bin/python -m pip install pytest flask
+                    curl -fsSL https://repo.maven.apache.org/maven2/org/wiremock/wiremock-standalone/3.9.2/wiremock-standalone-3.9.2.jar -o wiremock.jar
+                '''
+            }
+        }
 
-            stage('Unit') {
-                steps {
-                    catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
-                        bat '''
-                                set PYTHONPATH=%WORKSPACE%
-                                pytest --junitxml=result-unit.xml test\\unit
+        stage('Tests') {
+            parallel {
+                stage('Unit') {
+                    steps {
+                        catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
+                            sh '''
+                                export PYTHONPATH=$WORKSPACE
+                                .venv/bin/python -m pytest --junitxml=result-unit.xml test/unit
+                            '''
+                        }
+                    }
+                }
+
+                stage('Rest') {
+                    steps {
+                        sh '''
+                            export PYTHONPATH="$WORKSPACE"
+
+                            .venv/bin/python -m flask --app app.api:api_application run --port 5000 &
+                            flask_pid=$!
+
+                            java -jar wiremock.jar --port 9090 --root-dir test/wiremock &
+                            wiremock_pid=$!
+
+                            trap 'kill "$flask_pid" "$wiremock_pid" 2>/dev/null || true' EXIT
+
+                            ready=false
+                            for attempt in $(seq 1 30); do
+                                if curl -fsS --max-time 2 http://127.0.0.1:5000/ >/dev/null &&
+                                   curl -fsS --max-time 2 http://127.0.0.1:9090/calc/sqrt/64 >/dev/null; then
+                                    ready=true
+                                    break
+                                fi
+                                sleep 1
+                            done
+
+                            if [ "$ready" != true ]; then
+                                echo "Flask o WireMock no han arrancado"
+                                exit 1
+                            fi
+
+                            .venv/bin/python -m pytest --junitxml=result-rest.xml test/rest
                         '''
                     }
                 }
             }
-            
-            stage('Rest') {
-                steps {
-                    bat '''
-                        set FLASK_APP=app\\api.py
-                        set FLASK_ENV=development
-                        start flask run
-                        start java -jar C:\\Unir\\Ejercicios\\wiremock\\wiremock-jre8-standalone-2.28.0.jar --port 9090 --root-dir test\\wiremock
+        }
 
-						ping 127.0.0.1 -n 5
-
-                        set PYTHONPATH=%WORKSPACE%
-                        pytest --junitxml=result-rest.xml test\\rest
-                    '''
-                }    
-            }    
+        stage ('Results') {
+            steps {
+                junit 'result*.xml'
+            }
         }
     }
-    
-    stage ('Results') {
-        steps {
-            junit 'result*.xml'
-        }
-    }
-  }
 }
