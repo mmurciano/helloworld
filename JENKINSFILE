@@ -80,7 +80,13 @@ pipeline {
                     .venv/bin/python -m coverage xml -o coverage.xml
                 '''
                 recordCoverage tools: [[parser: 'COBERTURA', pattern: 'coverage.xml']],
-                            failOnError: true
+                    failOnError: true,
+                    qualityGates: [
+                        [threshold: 95.0, metric: 'LINE', baseline: 'PROJECT', criticality: 'UNSTABLE'],
+                        [threshold: 85.0, metric: 'LINE', baseline: 'PROJECT', criticality: 'FAILURE'],
+                        [threshold: 90.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'UNSTABLE'],
+                        [threshold: 80.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'FAILURE']
+                    ]
             }
         }
         stage ('Results') {
