@@ -20,7 +20,7 @@ pipeline {
             steps {
                 sh '''
                     python3 -m venv .venv
-                    .venv/bin/python -m pip install pytest flask
+                    .venv/bin/python -m pip install pytest flask coverage
                     curl -fsSL https://repo.maven.apache.org/maven2/org/wiremock/wiremock-standalone/3.9.2/wiremock-standalone-3.9.2.jar -o wiremock.jar
                 '''
             }
@@ -33,7 +33,7 @@ pipeline {
                         catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
                             sh '''
                                 export PYTHONPATH=$WORKSPACE
-                                .venv/bin/python -m pytest --junitxml=result-unit.xml test/unit
+                                .venv/bin/python -m coverage run --branch --source=app --omit='app/api.py,app/__init__.py' -m pytest --junitxml=result-unit.xml test/unit
                             '''
                         }
                     }
@@ -73,7 +73,16 @@ pipeline {
                 }
             }
         }
-
+        stage('Coverage') {
+            steps {
+                sh '''
+                    .venv/bin/python -m coverage report -m
+                    .venv/bin/python -m coverage xml -o coverage.xml
+                '''
+                recordCoverage tools: [[parser: 'COBERTURA', pattern: 'coverage.xml']],
+                            failOnError: true
+            }
+        }
         stage ('Results') {
             steps {
                 junit 'result*.xml'
