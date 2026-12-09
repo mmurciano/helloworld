@@ -20,7 +20,7 @@ pipeline {
             steps {
                 sh '''
                     python3 -m venv .venv
-                    .venv/bin/python -m pip install pytest flask coverage
+                    .venv/bin/python -m pip install pytest flask coverage flake8 bandit
                     curl -fsSL https://repo.maven.apache.org/maven2/org/wiremock/wiremock-standalone/3.9.2/wiremock-standalone-3.9.2.jar -o wiremock.jar
                 '''
             }
@@ -89,6 +89,30 @@ pipeline {
                     ]
             }
         }
+
+        stage('Static') {
+            steps {
+                sh '.venv/bin/flake8 --format=default --exit-zero app > flake8.txt'
+                recordIssues tools: [flake8(pattern: 'flake8.txt')],
+                    qualityGates: [
+                        [threshold: 10, type: 'TOTAL', criticality: 'FAILURE'],
+                        [threshold: 8, type: 'TOTAL', criticality: 'UNSTABLE']
+                    ]
+            }
+        }
+
+        stage('Security Test') {
+            steps {
+                sh '.venv/bin/bandit -r app -f sarif -o bandit-report.sarif --exit-zero'
+                recordIssues tools: [sarif(pattern: 'bandit-report.sarif')],
+                    qualityGates: [
+                        [threshold: 4, type: 'TOTAL', criticality: 'FAILURE'],
+                        [threshold: 2, type: 'TOTAL', criticality: 'UNSTABLE']
+                    ]
+                archiveArtifacts artifacts: 'bandit-report.sarif'
+            }
+        }
+
         stage ('Results') {
             steps {
                 junit 'result*.xml'
