@@ -106,13 +106,16 @@ pipeline {
 
         stage('Security Test') {
             steps {
-                sh '.venv/bin/bandit -r app -f sarif -o bandit-report.sarif --exit-zero'
-                recordIssues tools: [sarif(pattern: 'bandit-report.sarif')],
+                sh '''
+                    .venv/bin/bandit -r app -f json -o bandit-report.json --exit-zero
+                    .venv/bin/python tools/bandit_to_checkstyle.py bandit-report.json bandit-checkstyle.xml
+                '''
+                recordIssues tools: [checkStyle(pattern: 'bandit-checkstyle.xml')],
                     qualityGates: [
                         [threshold: 4, type: 'TOTAL', criticality: 'FAILURE'],
                         [threshold: 2, type: 'TOTAL', criticality: 'UNSTABLE']
                     ]
-                archiveArtifacts artifacts: 'bandit-report.sarif'
+                archiveArtifacts artifacts: 'bandit-report.json,bandit-checkstyle.xml'
             }
         }
 
