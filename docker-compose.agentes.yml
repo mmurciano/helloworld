@@ -1,0 +1,46 @@
+services:
+  agent-1:
+    build:
+      context: .
+      dockerfile: Dockerfile.agent
+    image: helloworld-jenkins-agent
+    container_name: helloworld-agent-1
+    environment:
+      JENKINS_URL: http://jenkins-helloworld:8080/
+      JENKINS_AGENT_NAME: cp1-agent-1
+      JENKINS_SECRET: ${AGENT1_SECRET:?Define AGENT1_SECRET en el entorno}
+      JENKINS_WEB_SOCKET: "true"
+      JENKINS_AGENT_WORKDIR: /home/jenkins/agent
+    restart: unless-stopped
+    networks:
+      - jenkins-agents
+
+  agent-2:
+    image: helloworld-jenkins-agent
+    container_name: helloworld-agent-2
+    environment:
+      JENKINS_URL: http://jenkins-helloworld:8080/
+      JENKINS_AGENT_NAME: cp1-agent-2
+      JENKINS_SECRET: ${AGENT2_SECRET:?Define AGENT2_SECRET en el entorno}
+      JENKINS_WEB_SOCKET: "true"
+      JENKINS_AGENT_WORKDIR: /home/jenkins/agent
+    restart: unless-stopped
+    networks:
+      - jenkins-agents
+
+  agent-3:
+    image: helloworld-jenkins-agent
+    container_name: helloworld-agent-3
+    environment:
+      JENKINS_URL: http://jenkins-helloworld:8080/
+      JENKINS_AGENT_NAME: cp1-agent-3
+      JENKINS_SECRET: ${AGENT3_SECRET:?Define AGENT3_SECRET en el entorno}
+      JENKINS_WEB_SOCKET: "true"
+      JENKINS_AGENT_WORKDIR: /home/jenkins/agent
+    restart: unless-stopped
+    networks:
+      - jenkins-agents
+
+networks:
+  jenkins-agents:
+    external: true

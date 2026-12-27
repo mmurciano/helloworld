@@ -1,0 +1,50 @@
+pipeline {
+    agent none
+
+    stages {
+        stage('Preparar codigo') {
+            agent any
+            steps {
+                checkout scm
+                stash name: 'codigo', includes: '**', excludes: '.git/**,.venv/**,apache-jmeter-*/**'
+            }
+        }
+
+        stage('Comprobar agentes') {
+            parallel {
+                stage('Agente 1') {
+                    agent { label 'cp1-agent-1' }
+                    steps {
+                        unstash 'codigo'
+                        sh 'whoami'
+                        sh 'hostname'
+                        sh 'echo WORKSPACE=$WORKSPACE'
+                        sh 'ls -la'
+                    }
+                }
+
+                stage('Agente 2') {
+                    agent { label 'cp1-agent-2' }
+                    steps {
+                        unstash 'codigo'
+                        sh 'whoami'
+                        sh 'hostname'
+                        sh 'echo WORKSPACE=$WORKSPACE'
+                        sh 'ls -la'
+                    }
+                }
+
+                stage('Agente 3') {
+                    agent { label 'cp1-agent-3' }
+                    steps {
+                        unstash 'codigo'
+                        sh 'whoami'
+                        sh 'hostname'
+                        sh 'echo WORKSPACE=$WORKSPACE'
+                        sh 'ls -la'
+                    }
+                }
+            }
+        }
+    }
+}
