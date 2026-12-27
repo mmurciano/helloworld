@@ -22,6 +22,9 @@ pipeline {
                     python3 -m venv .venv
                     .venv/bin/python -m pip install pytest flask coverage flake8 bandit
                     curl -fsSL https://repo.maven.apache.org/maven2/org/wiremock/wiremock-standalone/3.9.2/wiremock-standalone-3.9.2.jar -o wiremock.jar
+                    curl -fsSL https://archive.apache.org/dist/jmeter/binaries/apache-jmeter-5.6.3.tgz -o /tmp/apache-jmeter.tgz
+                    tar -xzf /tmp/apache-jmeter.tgz -C "$WORKSPACE"
+                    rm /tmp/apache-jmeter.tgz
                 '''
             }
         }
@@ -110,6 +113,35 @@ pipeline {
                         [threshold: 2, type: 'TOTAL', criticality: 'UNSTABLE']
                     ]
                 archiveArtifacts artifacts: 'bandit-report.sarif'
+            }
+        }
+
+        stage('Performance') {
+            steps {
+                sh '''
+                    export PYTHONPATH="$WORKSPACE"
+
+                    .venv/bin/python -m flask --app app.api:api_application run --port 5000 &
+                    flask_pid=$!
+                    trap 'kill "$flask_pid" 2>/dev/null || true' EXIT
+
+                    ready=false
+                    for attempt in $(seq 1 30); do
+                        if curl -fsS --max-time 2 http://127.0.0.1:5000/ >/dev/null; then
+                            ready=true
+                            break
+                        fi
+                        sleep 1
+                    done
+
+                    if [ "$ready" != true ]; then
+                        echo "Flask no ha arrancado"
+                        exit 1
+                    fi
+
+                    ./apache-jmeter-5.6.3/bin/jmeter -n -t test/jmeter/flask.jmx -l jmeter-results.jtl
+                '''
+                perfReport sourceDataFiles: 'jmeter-results.jtl', failBuildIfNoResultFile: true
             }
         }
 
