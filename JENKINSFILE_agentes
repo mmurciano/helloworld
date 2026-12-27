@@ -12,7 +12,7 @@ pipeline {
 
         stage('Comprobar agentes') {
             parallel {
-                stage('Agente 1') {
+                stage('Agente 1 - Tarea A') {
                     agent { label 'cp1-agent-1' }
                     steps {
                         unstash 'codigo'
@@ -20,10 +20,23 @@ pipeline {
                         sh 'hostname'
                         sh 'echo WORKSPACE=$WORKSPACE'
                         sh 'ls -la'
+                        sh 'sleep 5'
                     }
                 }
 
-                stage('Agente 2') {
+                stage('Agente 1 - Tarea B') {
+                    agent { label 'cp1-agent-1' }
+                    steps {
+                        unstash 'codigo'
+                        sh 'whoami'
+                        sh 'hostname'
+                        sh 'echo WORKSPACE=$WORKSPACE'
+                        sh 'ls -la'
+                        sh 'sleep 5'
+                    }
+                }
+
+                stage('Agente 2 - Tarea A') {
                     agent { label 'cp1-agent-2' }
                     steps {
                         unstash 'codigo'
@@ -31,10 +44,23 @@ pipeline {
                         sh 'hostname'
                         sh 'echo WORKSPACE=$WORKSPACE'
                         sh 'ls -la'
+                        sh 'sleep 5'
                     }
                 }
 
-                stage('Agente 3') {
+                stage('Agente 2 - Tarea B') {
+                    agent { label 'cp1-agent-2' }
+                    steps {
+                        unstash 'codigo'
+                        sh 'whoami'
+                        sh 'hostname'
+                        sh 'echo WORKSPACE=$WORKSPACE'
+                        sh 'ls -la'
+                        sh 'sleep 5'
+                    }
+                }
+
+                stage('Agente 3 - Tarea A') {
                     agent { label 'cp1-agent-3' }
                     steps {
                         unstash 'codigo'
@@ -42,6 +68,19 @@ pipeline {
                         sh 'hostname'
                         sh 'echo WORKSPACE=$WORKSPACE'
                         sh 'ls -la'
+                        sh 'sleep 5'
+                    }
+                }
+
+                stage('Agente 3 - Tarea B') {
+                    agent { label 'cp1-agent-3' }
+                    steps {
+                        unstash 'codigo'
+                        sh 'whoami'
+                        sh 'hostname'
+                        sh 'echo WORKSPACE=$WORKSPACE'
+                        sh 'ls -la'
+                        sh 'sleep 5'
                     }
                 }
             }
