@@ -3,7 +3,7 @@ pipeline {
 
     stages {
         stage('Preparar codigo') {
-            agent any
+            agent { label 'built-in' }
             steps {
                 checkout scm
                 stash name: 'codigo', includes: '**', excludes: '.git/**,.venv/**,apache-jmeter-*/**'
@@ -12,6 +12,30 @@ pipeline {
 
         stage('Comprobar agentes') {
             parallel {
+                stage('Principal - Tarea A') {
+                    agent { label 'built-in' }
+                    steps {
+                        unstash 'codigo'
+                        sh 'whoami'
+                        sh 'hostname'
+                        sh 'echo WORKSPACE=$WORKSPACE'
+                        sh 'ls -la'
+                        sh 'sleep 5'
+                    }
+                }
+
+                stage('Principal - Tarea B') {
+                    agent { label 'built-in' }
+                    steps {
+                        unstash 'codigo'
+                        sh 'whoami'
+                        sh 'hostname'
+                        sh 'echo WORKSPACE=$WORKSPACE'
+                        sh 'ls -la'
+                        sh 'sleep 5'
+                    }
+                }
+
                 stage('Agente 1 - Tarea A') {
                     agent { label 'cp1-agent-1' }
                     steps {
@@ -50,30 +74,6 @@ pipeline {
 
                 stage('Agente 2 - Tarea B') {
                     agent { label 'cp1-agent-2' }
-                    steps {
-                        unstash 'codigo'
-                        sh 'whoami'
-                        sh 'hostname'
-                        sh 'echo WORKSPACE=$WORKSPACE'
-                        sh 'ls -la'
-                        sh 'sleep 5'
-                    }
-                }
-
-                stage('Agente 3 - Tarea A') {
-                    agent { label 'cp1-agent-3' }
-                    steps {
-                        unstash 'codigo'
-                        sh 'whoami'
-                        sh 'hostname'
-                        sh 'echo WORKSPACE=$WORKSPACE'
-                        sh 'ls -la'
-                        sh 'sleep 5'
-                    }
-                }
-
-                stage('Agente 3 - Tarea B') {
-                    agent { label 'cp1-agent-3' }
                     steps {
                         unstash 'codigo'
                         sh 'whoami'
