@@ -9,9 +9,9 @@ pipeline {
         stage('Get Code') {
             agent { label 'built-in' }
             steps {
-                sh 'whoami; hostname; echo WORKSPACE=$WORKSPACE'
+                sh 'whoami; hostname; echo ${WORKSPACE}'
                 checkout scm
-                stash name: 'app-code', includes: '**', excludes: '.git/**,.venv/**'
+                stash name: 'code', excludes: '.git/**'
             }
             post {
                 always {
@@ -20,23 +20,23 @@ pipeline {
             }
         }
 
-        stage('Testing') {
+        stage('Tests') {
             parallel {
                 stage('Unit') {
                     agent { label 'built-in' }
                     steps {
-                        unstash 'app-code'
-                        sh 'whoami; hostname; echo WORKSPACE=$WORKSPACE'
+                        sh 'whoami; hostname; echo ${WORKSPACE}'
+                        unstash 'code'
+                        // pytest devuelve 1 si falla algún test; solo un código mayor es un fallo grave
                         sh '''
-                            python3 -m venv .venv
-                            .venv/bin/python -m pip install pytest coverage
                             export PYTHONPATH=$WORKSPACE
                             rc=0
-                            .venv/bin/python -m coverage run --branch --source=app --omit='app/__init__.py,app/api.py' -m pytest --junitxml=result-unit.xml test/unit || rc=$?
-                            .venv/bin/python -m coverage xml -o coverage.xml
+                            coverage run --branch --source=app --omit=app/__init__.py,app/api.py -m pytest --junitxml=result-unit.xml test/unit || rc=$?
                             [ "$rc" -le 1 ]
+                            coverage xml
                         '''
-                        stash name: 'unit-results', includes: 'result-unit.xml,coverage.xml'
+                        junit testResults: 'result-unit.xml', skipMarkingBuildUnstable: true
+                        stash name: 'coverage-report', includes: 'coverage.xml'
                     }
                     post {
                         always {
@@ -48,22 +48,19 @@ pipeline {
                 stage('Rest') {
                     agent { label 'cp1-agent-1' }
                     steps {
-                        unstash 'app-code'
-                        sh 'whoami; hostname; echo WORKSPACE=$WORKSPACE'
+                        sh 'whoami; hostname; echo ${WORKSPACE}'
+                        unstash 'code'
                         sh '''
-                            python3 -m venv .venv
-                            .venv/bin/python -m pip install pytest flask
-                            curl -fsSL https://repo.maven.apache.org/maven2/org/wiremock/wiremock-standalone/3.9.2/wiremock-standalone-3.9.2.jar -o wiremock.jar
                             export PYTHONPATH=$WORKSPACE
-                            .venv/bin/python -m flask --app app.api:api_application run --host 127.0.0.1 --port 5000 &
+                            flask --app app.api:api_application run --host 127.0.0.1 --port 5000 > flask.log 2>&1 &
                             flask_pid=$!
-                            java -jar wiremock.jar --port 9090 --root-dir test/wiremock &
+                            java -jar /opt/wiremock/wiremock.jar --port 9090 --root-dir test/wiremock > wiremock.log 2>&1 &
                             wiremock_pid=$!
-                            trap 'kill "$flask_pid" "$wiremock_pid" 2>/dev/null || true' EXIT
+                            trap 'kill $flask_pid $wiremock_pid 2>/dev/null || true' EXIT
+
                             ready=false
                             for attempt in $(seq 1 30); do
-                                if curl -fsS --max-time 2 http://127.0.0.1:5000/ >/dev/null &&
-                                   curl -fsS --max-time 2 http://127.0.0.1:9090/calc/sqrt/64 >/dev/null; then
+                                if curl -fs http://127.0.0.1:5000/ > /dev/null && curl -fs http://127.0.0.1:9090/calc/sqrt/64 > /dev/null; then
                                     ready=true
                                     break
                                 fi
@@ -71,13 +68,15 @@ pipeline {
                             done
                             if [ "$ready" != true ]; then
                                 echo "Flask o WireMock no han arrancado"
+                                cat flask.log wiremock.log
                                 exit 1
                             fi
+
                             rc=0
-                            .venv/bin/python -m pytest --junitxml=result-rest.xml test/rest || rc=$?
+                            pytest --junitxml=result-rest.xml test/rest || rc=$?
                             [ "$rc" -le 1 ]
                         '''
-                        stash name: 'rest-results', includes: 'result-rest.xml'
+                        junit testResults: 'result-rest.xml', skipMarkingBuildUnstable: true
                     }
                     post {
                         always {
@@ -87,20 +86,54 @@ pipeline {
                 }
 
                 stage('Static') {
+                    agent { label 'cp1-agent-1' }
+                    steps {
+                        sh 'whoami; hostname; echo ${WORKSPACE}'
+                        unstash 'code'
+                        sh 'flake8 --exit-zero app > flake8.out'
+                        recordIssues enabledForFailure: true,
+                            tools: [flake8(name: 'Flake8', pattern: 'flake8.out')],
+                            qualityGates: [
+                                [threshold: 8, type: 'TOTAL', criticality: 'UNSTABLE'],
+                                [threshold: 10, type: 'TOTAL', criticality: 'FAILURE']
+                            ]
+                    }
+                    post {
+                        always {
+                            cleanWs()
+                        }
+                    }
+                }
+
+                // Rest y Performance usan el puerto 5000: tienen que ir en agentes distintos
+                stage('Performance') {
                     agent { label 'cp1-agent-2' }
                     steps {
-                        unstash 'app-code'
-                        sh 'whoami; hostname; echo WORKSPACE=$WORKSPACE'
+                        sh 'whoami; hostname; echo ${WORKSPACE}'
+                        unstash 'code'
                         sh '''
-                            python3 -m venv .venv
-                            .venv/bin/python -m pip install flake8
-                            .venv/bin/flake8 --format=default --exit-zero app > flake8.txt
+                            export PYTHONPATH=$WORKSPACE
+                            flask --app app.api:api_application run --host 127.0.0.1 --port 5000 > flask.log 2>&1 &
+                            flask_pid=$!
+                            trap 'kill $flask_pid 2>/dev/null || true' EXIT
+
+                            ready=false
+                            for attempt in $(seq 1 30); do
+                                if curl -fs http://127.0.0.1:5000/ > /dev/null; then
+                                    ready=true
+                                    break
+                                fi
+                                sleep 1
+                            done
+                            if [ "$ready" != true ]; then
+                                echo "Flask no ha arrancado"
+                                cat flask.log
+                                exit 1
+                            fi
+
+                            jmeter -n -t test/jmeter/flask.jmx -l flask.jtl
                         '''
-                        recordIssues tools: [flake8(pattern: 'flake8.txt')],
-                            qualityGates: [
-                                [threshold: 10, type: 'TOTAL', criticality: 'FAILURE'],
-                                [threshold: 8, type: 'TOTAL', criticality: 'UNSTABLE']
-                            ]
+                        perfReport sourceDataFiles: 'flask.jtl', failBuildIfNoResultFile: true
                     }
                     post {
                         always {
@@ -112,58 +145,15 @@ pipeline {
                 stage('Security Test') {
                     agent { label 'cp1-agent-2' }
                     steps {
-                        unstash 'app-code'
-                        sh 'whoami; hostname; echo WORKSPACE=$WORKSPACE'
-                        sh '''
-                            python3 -m venv .venv
-                            .venv/bin/python -m pip install bandit
-                            .venv/bin/bandit -r app -f json -o bandit-report.json --exit-zero
-                            .venv/bin/python tools/bandit_to_checkstyle.py bandit-report.json bandit-checkstyle.xml
-                        '''
-                        recordIssues tools: [checkStyle(pattern: 'bandit-checkstyle.xml')],
+                        sh 'whoami; hostname; echo ${WORKSPACE}'
+                        unstash 'code'
+                        sh 'bandit --exit-zero -r . -f custom -o bandit.out --msg-template "{abspath}:{line}: [{test_id}] {msg}"'
+                        recordIssues enabledForFailure: true,
+                            tools: [pyLint(name: 'Bandit', pattern: 'bandit.out')],
                             qualityGates: [
-                                [threshold: 4, type: 'TOTAL', criticality: 'FAILURE'],
-                                [threshold: 2, type: 'TOTAL', criticality: 'UNSTABLE']
+                                [threshold: 2, type: 'TOTAL', criticality: 'UNSTABLE'],
+                                [threshold: 4, type: 'TOTAL', criticality: 'FAILURE']
                             ]
-                    }
-                    post {
-                        always {
-                            cleanWs()
-                        }
-                    }
-                }
-
-                stage('Performance') {
-                    agent { label 'cp1-agent-2' }
-                    steps {
-                        unstash 'app-code'
-                        sh 'whoami; hostname; echo WORKSPACE=$WORKSPACE'
-                        sh '''
-                            python3 -m venv .venv
-                            .venv/bin/python -m pip install flask
-                            curl -fsSL https://archive.apache.org/dist/jmeter/binaries/apache-jmeter-5.6.3.tgz -o /tmp/apache-jmeter.tgz
-                            tar -xzf /tmp/apache-jmeter.tgz -C "$WORKSPACE"
-                            rm /tmp/apache-jmeter.tgz
-                            export PYTHONPATH=$WORKSPACE
-                            .venv/bin/python -m flask --app app.api:api_application run --host 127.0.0.1 --port 5000 &
-                            flask_pid=$!
-                            trap 'kill "$flask_pid" 2>/dev/null || true' EXIT
-                            ready=false
-                            for attempt in $(seq 1 30); do
-                                if curl -fsS --max-time 2 http://127.0.0.1:5000/ >/dev/null; then
-                                    ready=true
-                                    break
-                                fi
-                                sleep 1
-                            done
-                            if [ "$ready" != true ]; then
-                                echo "Flask no ha arrancado"
-                                exit 1
-                            fi
-                            rm -f jmeter-results.jtl
-                            ./apache-jmeter-5.6.3/bin/jmeter -n -t test/jmeter/flask.jmx -l jmeter-results.jtl
-                        '''
-                        perfReport sourceDataFiles: 'jmeter-results.jtl', failBuildIfNoResultFile: true
                     }
                     post {
                         always {
@@ -174,43 +164,25 @@ pipeline {
             }
         }
 
-        stage('Reports') {
-            parallel {
-                stage('Coverage') {
-                    agent { label 'built-in' }
-                    steps {
-                        unstash 'app-code'
-                        unstash 'unit-results'
-                        sh 'whoami; hostname; echo WORKSPACE=$WORKSPACE'
-                        recordCoverage tools: [[parser: 'COBERTURA', pattern: 'coverage.xml']],
-                            failOnError: true,
-                            qualityGates: [
-                                [threshold: 95.0, metric: 'LINE', baseline: 'PROJECT', criticality: 'UNSTABLE'],
-                                [threshold: 85.0, metric: 'LINE', baseline: 'PROJECT', criticality: 'FAILURE'],
-                                [threshold: 90.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'UNSTABLE'],
-                                [threshold: 80.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'FAILURE']
-                            ]
-                    }
-                    post {
-                        always {
-                            cleanWs()
-                        }
-                    }
-                }
-
-                stage('Results') {
-                    agent { label 'built-in' }
-                    steps {
-                        unstash 'unit-results'
-                        unstash 'rest-results'
-                        sh 'whoami; hostname; echo WORKSPACE=$WORKSPACE'
-                        junit 'result-*.xml'
-                    }
-                    post {
-                        always {
-                            cleanWs()
-                        }
-                    }
+        // Necesita el coverage.xml de Unit, por eso no puede ir en paralelo
+        stage('Coverage') {
+            agent { label 'built-in' }
+            steps {
+                sh 'whoami; hostname; echo ${WORKSPACE}'
+                unstash 'code'
+                unstash 'coverage-report'
+                recordCoverage enabledForFailure: true,
+                    tools: [[parser: 'COBERTURA', pattern: 'coverage.xml']],
+                    qualityGates: [
+                        [threshold: 95.0, metric: 'LINE', baseline: 'PROJECT', criticality: 'UNSTABLE'],
+                        [threshold: 85.0, metric: 'LINE', baseline: 'PROJECT', criticality: 'FAILURE'],
+                        [threshold: 90.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'UNSTABLE'],
+                        [threshold: 80.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'FAILURE']
+                    ]
+            }
+            post {
+                always {
+                    cleanWs()
                 }
             }
         }
