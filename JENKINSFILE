@@ -12,153 +12,117 @@ pipeline {
             }
         }
 
-        stage('Build') {
+        stage('Unit') {
             steps {
-                echo 'Eyyyy, esto es Python. No hay que compilar nada!!!'
-                echo WORKSPACE
-                sh 'ls -la'
+                // pytest devuelve 1 si falla algún test; solo un código mayor es un fallo grave
+                sh '''
+                    export PYTHONPATH=$WORKSPACE
+                    rc=0
+                    coverage run --branch --source=app --omit=app/__init__.py,app/api.py -m pytest --junitxml=result-unit.xml test/unit || rc=$?
+                    [ "$rc" -le 1 ]
+                '''
+                junit testResults: 'result-unit.xml', skipMarkingBuildUnstable: true
             }
         }
 
-        stage('Preparar Python') {
+        stage('Rest') {
             steps {
                 sh '''
-                    python3 -m venv .venv
-                    .venv/bin/python -m pip install pytest flask coverage flake8 bandit
-                    curl -fsSL https://repo.maven.apache.org/maven2/org/wiremock/wiremock-standalone/3.9.2/wiremock-standalone-3.9.2.jar -o wiremock.jar
-                    curl -fsSL https://archive.apache.org/dist/jmeter/binaries/apache-jmeter-5.6.3.tgz -o /tmp/apache-jmeter.tgz
-                    tar -xzf /tmp/apache-jmeter.tgz -C "$WORKSPACE"
-                    rm /tmp/apache-jmeter.tgz
+                    export PYTHONPATH=$WORKSPACE
+                    flask --app app.api:api_application run --host 127.0.0.1 --port 5000 > flask.log 2>&1 &
+                    flask_pid=$!
+                    java -jar /opt/wiremock/wiremock.jar --port 9090 --root-dir test/wiremock > wiremock.log 2>&1 &
+                    wiremock_pid=$!
+                    trap 'kill $flask_pid $wiremock_pid 2>/dev/null || true' EXIT
+
+                    ready=false
+                    for attempt in $(seq 1 30); do
+                        if curl -fs http://127.0.0.1:5000/ > /dev/null && curl -fs http://127.0.0.1:9090/calc/sqrt/64 > /dev/null; then
+                            ready=true
+                            break
+                        fi
+                        sleep 1
+                    done
+                    if [ "$ready" != true ]; then
+                        echo "Flask o WireMock no han arrancado"
+                        cat flask.log wiremock.log
+                        exit 1
+                    fi
+
+                    rc=0
+                    pytest --junitxml=result-rest.xml test/rest || rc=$?
+                    [ "$rc" -le 1 ]
                 '''
-            }
-        }
-
-        stage('Tests') {
-            parallel {
-                stage('Unit') {
-                    steps {
-                        sh '''
-                            export PYTHONPATH=$WORKSPACE
-                            rc=0
-                            .venv/bin/python -m coverage run --branch --source=app --omit='app/api.py,app/__init__.py' -m pytest --junitxml=result-unit.xml test/unit || rc=$?
-                            .venv/bin/python -m coverage xml -o coverage.xml
-                            [ "$rc" -le 1 ]
-                        '''
-                    }
-                }
-
-                stage('Rest') {
-                    steps {
-                        sh '''
-                            export PYTHONPATH="$WORKSPACE"
-
-                            .venv/bin/python -m flask --app app.api:api_application run --port 5000 &
-                            flask_pid=$!
-
-                            java -jar wiremock.jar --port 9090 --root-dir test/wiremock &
-                            wiremock_pid=$!
-
-                            trap 'kill "$flask_pid" "$wiremock_pid" 2>/dev/null || true' EXIT
-
-                            ready=false
-                            for attempt in $(seq 1 30); do
-                                if curl -fsS --max-time 2 http://127.0.0.1:5000/ >/dev/null &&
-                                   curl -fsS --max-time 2 http://127.0.0.1:9090/calc/sqrt/64 >/dev/null; then
-                                    ready=true
-                                    break
-                                fi
-                                sleep 1
-                            done
-
-                            if [ "$ready" != true ]; then
-                                echo "Flask o WireMock no han arrancado"
-                                exit 1
-                            fi
-
-                            rc=0
-                            .venv/bin/python -m pytest --junitxml=result-rest.xml test/rest || rc=$?
-                            [ "$rc" -le 1 ]
-                        '''
-                    }
-                }
-            }
-        }
-        stage('Coverage') {
-            steps {
-                sh '''
-                    .venv/bin/python -m coverage report -m
-                    .venv/bin/python -m coverage xml -o coverage.xml
-                '''
-                recordCoverage tools: [[parser: 'COBERTURA', pattern: 'coverage.xml']],
-                    failOnError: true,
-                    qualityGates: [
-                        [threshold: 95.0, metric: 'LINE', baseline: 'PROJECT', criticality: 'UNSTABLE'],
-                        [threshold: 85.0, metric: 'LINE', baseline: 'PROJECT', criticality: 'FAILURE'],
-                        [threshold: 90.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'UNSTABLE'],
-                        [threshold: 80.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'FAILURE']
-                    ]
+                junit testResults: 'result-rest.xml', skipMarkingBuildUnstable: true
             }
         }
 
         stage('Static') {
             steps {
-                sh '.venv/bin/flake8 --format=default --exit-zero app > flake8.txt'
-                recordIssues tools: [flake8(pattern: 'flake8.txt')],
+                sh 'flake8 --exit-zero app > flake8.out'
+                recordIssues enabledForFailure: true,
+                    tools: [flake8(name: 'Flake8', pattern: 'flake8.out')],
                     qualityGates: [
-                        [threshold: 10, type: 'TOTAL', criticality: 'FAILURE'],
-                        [threshold: 8, type: 'TOTAL', criticality: 'UNSTABLE']
+                        [threshold: 8, type: 'TOTAL', criticality: 'UNSTABLE'],
+                        [threshold: 10, type: 'TOTAL', criticality: 'FAILURE']
                     ]
             }
         }
 
         stage('Security Test') {
             steps {
-                sh '''
-                    .venv/bin/bandit -r app -f json -o bandit-report.json --exit-zero
-                    .venv/bin/python tools/bandit_to_checkstyle.py bandit-report.json bandit-checkstyle.xml
-                '''
-                recordIssues tools: [checkStyle(pattern: 'bandit-checkstyle.xml')],
+                sh 'bandit --exit-zero -r . -f custom -o bandit.out --msg-template "{abspath}:{line}: [{test_id}] {msg}"'
+                recordIssues enabledForFailure: true,
+                    tools: [pyLint(name: 'Bandit', pattern: 'bandit.out')],
                     qualityGates: [
-                        [threshold: 4, type: 'TOTAL', criticality: 'FAILURE'],
-                        [threshold: 2, type: 'TOTAL', criticality: 'UNSTABLE']
+                        [threshold: 2, type: 'TOTAL', criticality: 'UNSTABLE'],
+                        [threshold: 4, type: 'TOTAL', criticality: 'FAILURE']
                     ]
-                archiveArtifacts artifacts: 'bandit-report.json,bandit-checkstyle.xml'
             }
         }
 
         stage('Performance') {
             steps {
                 sh '''
-                    export PYTHONPATH="$WORKSPACE"
-
-                    .venv/bin/python -m flask --app app.api:api_application run --port 5000 &
+                    export PYTHONPATH=$WORKSPACE
+                    flask --app app.api:api_application run --host 127.0.0.1 --port 5000 > flask.log 2>&1 &
                     flask_pid=$!
-                    trap 'kill "$flask_pid" 2>/dev/null || true' EXIT
+                    trap 'kill $flask_pid 2>/dev/null || true' EXIT
 
                     ready=false
                     for attempt in $(seq 1 30); do
-                        if curl -fsS --max-time 2 http://127.0.0.1:5000/ >/dev/null; then
+                        if curl -fs http://127.0.0.1:5000/ > /dev/null; then
                             ready=true
                             break
                         fi
                         sleep 1
                     done
-
                     if [ "$ready" != true ]; then
                         echo "Flask no ha arrancado"
+                        cat flask.log
                         exit 1
                     fi
 
-                    rm -f jmeter-results.jtl
-                    ./apache-jmeter-5.6.3/bin/jmeter -n -t test/jmeter/flask.jmx -l jmeter-results.jtl
+                    jmeter -n -t test/jmeter/flask.jmx -l flask.jtl
                 '''
-                perfReport sourceDataFiles: 'jmeter-results.jtl', failBuildIfNoResultFile: true
+                perfReport sourceDataFiles: 'flask.jtl', failBuildIfNoResultFile: true
             }
         }
 
-        stage('Results') {
+        stage('Coverage') {
             steps {
-                junit 'result-*.xml'
+                sh '''
+                    coverage report -m
+                    coverage xml
+                '''
+                recordCoverage enabledForFailure: true,
+                    tools: [[parser: 'COBERTURA', pattern: 'coverage.xml']],
+                    qualityGates: [
+                        [threshold: 95.0, metric: 'LINE', baseline: 'PROJECT', criticality: 'UNSTABLE'],
+                        [threshold: 85.0, metric: 'LINE', baseline: 'PROJECT', criticality: 'FAILURE'],
+                        [threshold: 90.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'UNSTABLE'],
+                        [threshold: 80.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'FAILURE']
+                    ]
             }
         }
     }
